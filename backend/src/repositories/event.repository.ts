@@ -45,6 +45,7 @@ export interface IEventRepository {
   findByEventCode(eventCode: string): EventRecord | undefined;
   create(input: CreateEventInput): EventRecord;
   update(id: number, input: UpdateEventInput): EventRecord | undefined;
+  adjustSeats(id: number, delta: number, updatedAt: string): EventRecord | undefined;
   delete(id: number): boolean;
 }
 
@@ -222,6 +223,20 @@ export class SqliteEventRepository implements IEventRepository {
     const result = this.db
       .prepare(`UPDATE events SET ${setClauses.join(', ')} WHERE id = ?`)
       .run(...params);
+
+    if (result.changes === 0) {
+      return undefined;
+    }
+
+    return this.findById(id);
+  }
+
+  adjustSeats(id: number, delta: number, updatedAt: string): EventRecord | undefined {
+    const result = this.db
+      .prepare(
+        'UPDATE events SET seats_available = seats_available + ?, updated_at = ? WHERE id = ? AND seats_available + ? >= 0'
+      )
+      .run(delta, updatedAt, id, delta);
 
     if (result.changes === 0) {
       return undefined;
