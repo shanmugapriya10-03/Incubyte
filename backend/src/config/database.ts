@@ -1,0 +1,79 @@
+import { createRequire } from 'node:module';
+import type { DatabaseSync as NodeDatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import path from 'node:path';
+import bcrypt from 'bcryptjs';
+import { env } from './env.js';
+
+const require = createRequire(import.meta.url);
+const { DatabaseSync } = require('node:sqlite') as { DatabaseSync: typeof NodeDatabaseSync };
+
+export type DatabaseConnection = NodeDatabaseSync;
+
+/**
+ * Opens a file-backed SQLite database, initializes tables, and seeds the default admin user.
+ */
+export async function initializeDatabase(dbPath: string = env.dbPath): Promise<DatabaseConnection> {
+  const dir = path.dirname(dbPath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+
+  const db = new DatabaseSync(dbPath);
+  db.exec('PRAGMA journal_mode = WAL;');
+  db.exec('PRAGMA foreign_keys = ON;');
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      email TEXT NOT NULL UNIQUE,
+      password_hash TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin')),
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      event_code TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      venue TEXT NOT NULL,
+      category TEXT NOT NULL,
+      date_time TEXT NOT NULL,
+      ticket_price REAL NOT NULL CHECK (ticket_price >= 0),
+      seats_available INTEGER NOT NULL CHECK (seats_available >= 0),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS bookings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      event_id INTEGER NOT NULL,
+      tickets INTEGER NOT NULL CHECK (tickets >= 1),
+      total_price REAL NOT NULL CHECK (total_price >= 0),
+      booked_at TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'confirmed' CHECK (status IN ('confirmed', 'cancelled')),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (event_id) REFERENCES events(id) ON DELETE CASCADE
+    );
+  `);
+
+  await seedAdminUser(db);
+  return db;
+}
+
+async function seedAdminUser(db: DatabaseConnection): Promise<void> {
+  const normalizedEmail = env.adminEmail.trim().toLowerCase();
+  const existing = db
+    .prepare('SELECT id FROM users WHERE email = ?')
+    .get(normalizedEmail) as { id: number } | undefined;
+
+  if (!existing) {
+    const passwordHash = await bcrypt.hash(env.adminPassword, 10);
+    const now = new Date().toISOString();
+    db.prepare(
+      'INSERT INTO users (name, email, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?)'
+    ).run(env.adminName, normalizedEmail, passwordHash, 'admin', now);
+  }
+}
